@@ -8,6 +8,7 @@ mod library;
 #[cfg(target_os = "windows")]
 mod media;
 mod player;
+mod remote;
 mod settings;
 #[cfg(target_os = "windows")]
 mod thumbbar;
@@ -73,6 +74,11 @@ pub fn run() {
             history::history_stats,
             mixes::history_mixes,
             mixes::history_play_counts,
+            remote::remote_status,
+            remote::remote_pair_start,
+            remote::remote_pair_stop,
+            remote::remote_devices,
+            remote::remote_forget,
         ])
         .setup(|app| {
             settings::init(app.handle());
@@ -97,6 +103,7 @@ pub fn run() {
             media::init(app.handle());
             #[cfg(target_os = "windows")]
             discord::init();
+            remote::init(app.handle());
             #[cfg(debug_assertions)]
             devtest::start(app.handle().clone());
             Ok(())

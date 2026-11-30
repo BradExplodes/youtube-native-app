@@ -6,18 +6,8 @@ import { likes } from "$lib/stores/likes.svelte";
 import { player } from "$lib/stores/player.svelte";
 
 // ---- volume
-// YouTube's volume gets loud fast, so the slider is stretched at the quiet end: its
-// first half covers 0-20%, its second half 20-100%. YouTube takes whole numbers only.
-const KNEE_SLIDER = 50;
-export const KNEE_VOLUME = 20;
-export const toVolume = (slider: number) =>
-  slider <= KNEE_SLIDER
-    ? (slider * KNEE_VOLUME) / KNEE_SLIDER
-    : KNEE_VOLUME + ((slider - KNEE_SLIDER) * (100 - KNEE_VOLUME)) / (100 - KNEE_SLIDER);
-export const toSlider = (volume: number) =>
-  volume <= KNEE_VOLUME
-    ? (volume * KNEE_SLIDER) / KNEE_VOLUME
-    : KNEE_SLIDER + ((volume - KNEE_VOLUME) * (100 - KNEE_SLIDER)) / (100 - KNEE_VOLUME);
+import { KNEE_VOLUME, toSlider, toVolume } from "$lib/volume";
+export { KNEE_VOLUME, toSlider, toVolume };
 
 /** The volume you hear now (0 when muted). */
 export const currentVolume = () => {

@@ -1,6 +1,7 @@
 <script lang="ts">
   // The Settings page: playback, integrations, accessibility, shortcuts, troubleshooting, about.
   import { Copy, Download, FolderOpen, RefreshCw } from "@lucide/svelte";
+  import PhoneRemote from "./PhoneRemote.svelte";
   import ShortcutList from "./ShortcutList.svelte";
   import { openLogFolder, type AppSettings } from "$lib/ipc";
   import { settings } from "$lib/stores/settings.svelte";
@@ -31,6 +32,11 @@
       key: "discordPresence",
       label: "Show what you're listening to on Discord",
       help: "\"Listening to…\" on your Discord profile while music plays. Needs the Discord app running on this computer.",
+    },
+    {
+      key: "phoneRemote",
+      label: "Phone remote",
+      help: "Control the music from your phone's browser while it's on the same Wi-Fi: play, pause, skip, the queue and search. Only phones you pair can use it.",
     },
   ];
   const UPDATES: Toggle[] = [
@@ -113,6 +119,9 @@
   <section aria-labelledby="h-integrations">
     <h2 id="h-integrations">Integrations</h2>
     {@render toggles(INTEGRATIONS)}
+    {#if app?.phoneRemote}
+      <PhoneRemote />
+    {/if}
   </section>
 
   <section aria-labelledby="h-a11y">

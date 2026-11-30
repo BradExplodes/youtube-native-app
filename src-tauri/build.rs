@@ -21,6 +21,11 @@ fn main() {
             "history_stats",
             "history_mixes",
             "history_play_counts",
+            "remote_status",
+            "remote_pair_start",
+            "remote_pair_stop",
+            "remote_devices",
+            "remote_forget",
         ]),
     ))
     .expect("failed to run tauri-build");

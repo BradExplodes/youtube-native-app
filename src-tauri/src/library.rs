@@ -23,6 +23,11 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// either; `search: true` for search results).
 #[tauri::command]
 pub async fn browse(app: AppHandle, pending: State<'_, Pending>, request: Value) -> Reply {
+    fetch(&app, &pending, request).await
+}
+
+/// `browse`, for callers outside our UI (the phone remote, remote.rs).
+pub async fn fetch(app: &AppHandle, pending: &Pending, request: Value) -> Reply {
     // Rebuild the request from known string fields only.
     let field = |k: &str| request.get(k).and_then(Value::as_str).map(str::to_owned);
     let search = request
@@ -37,7 +42,7 @@ pub async fn browse(app: AppHandle, pending: State<'_, Pending>, request: Value)
     };
 
     let started = std::time::Instant::now();
-    let reply = ask(&app, &pending, |id| {
+    let reply = ask(app, pending, |id| {
         // `clean` is serialized by serde_json, so it is a JSON literal, never code.
         format!("window.__ytmn ? window.__ytmn.browse({id}, {clean}) : 0;")
     })

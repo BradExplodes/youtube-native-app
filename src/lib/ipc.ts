@@ -81,6 +81,7 @@ export interface AppSettings {
   audioOnly: boolean;
   verboseLogs: boolean;
   checkForUpdates: boolean;
+  phoneRemote: boolean;
 }
 
 export interface AppInfo {
@@ -113,3 +114,45 @@ export const onPlayback = (fn: (p: Playback) => void): Promise<UnlistenFn> =>
 
 export const onQueue = (fn: (items: QueueItem[]) => void): Promise<UnlistenFn> =>
   listen<{ items: QueueItem[] }>("player://queue", (e) => fn(e.payload.items ?? []));
+
+// ------------------------------------------------------------------ phone remote
+
+/** The phone remote's server (src-tauri/src/remote.rs). */
+export interface RemoteStatus {
+  running: boolean;
+  /** Why it couldn't start. */
+  error: string | null;
+  /** What a phone opens, e.g. http://192.168.1.20:47820/remote */
+  address: string;
+}
+
+/** An open pairing: shown in the "Pair a phone" dialog. */
+export interface PairInfo {
+  address: string;
+  code: string;
+  /** The QR code as SVG markup, made by the app. */
+  qrSvg: string;
+  expiresInSecs: number;
+}
+
+export interface RemoteDevice {
+  id: string;
+  name: string;
+  /** Seconds since 1970. */
+  pairedAt: number;
+  lastSeen: number;
+}
+
+export const remoteStatus = () => invoke<RemoteStatus>("remote_status");
+export const remotePairStart = () => invoke<PairInfo>("remote_pair_start");
+export const remotePairStop = () => invoke<void>("remote_pair_stop");
+export const remoteDevices = () => invoke<RemoteDevice[]>("remote_devices");
+export const remoteForget = (id: string) => invoke<void>("remote_forget", { id });
+
+export const onRemoteStatus = (fn: (s: RemoteStatus) => void): Promise<UnlistenFn> =>
+  listen<RemoteStatus>("remote://status", (e) => fn(e.payload));
+/** A new code after too many wrong tries, or null when pairing stopped because of them. */
+export const onRemotePairing = (fn: (p: PairInfo | null) => void): Promise<UnlistenFn> =>
+  listen<PairInfo | null>("remote://pairing", (e) => fn(e.payload));
+export const onRemotePaired = (fn: (p: { name: string }) => void): Promise<UnlistenFn> =>
+  listen<{ name: string }>("remote://paired", (e) => fn(e.payload));

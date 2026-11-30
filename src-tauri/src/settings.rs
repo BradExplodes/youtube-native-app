@@ -21,6 +21,8 @@ pub struct Settings {
     /// Look for a new version on GitHub when the app starts (the Settings page can
     /// always check by hand).
     pub check_for_updates: bool,
+    /// Control the app from a phone on the same Wi-Fi (remote.rs).
+    pub phone_remote: bool,
 }
 
 impl Default for Settings {
@@ -30,6 +32,7 @@ impl Default for Settings {
             audio_only: true,
             verbose_logs: false,
             check_for_updates: true,
+            phone_remote: false,
         }
     }
 }
@@ -107,6 +110,9 @@ pub fn settings_set(app: AppHandle, state: State<'_, SettingsState>, patch: Valu
     #[cfg(target_os = "windows")]
     if before.discord_presence && !after.discord_presence {
         crate::discord::update(&Value::Null); // clears it
+    }
+    if before.phone_remote != after.phone_remote {
+        crate::remote::set_enabled(&app, after.phone_remote);
     }
     if before.audio_only != after.audio_only {
         let _ = crate::player::send_command(&app, json!({ "action": "lightMode", "on": after.audio_only }));

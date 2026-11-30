@@ -26,6 +26,11 @@
     "allow-history-stats",
     "allow-history-mixes",
     "allow-history-play-counts",
+    "allow-remote-status",
+    "allow-remote-pair-start",
+    "allow-remote-pair-stop",
+    "allow-remote-devices",
+    "allow-remote-forget",
     "updater:default"
   ]
 }

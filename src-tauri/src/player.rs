@@ -244,10 +244,12 @@ pub fn player_event(
                 let presence = crate::settings::get(&app).discord_presence;
                 crate::discord::update(if presence { &data } else { &Value::Null });
             }
+            crate::remote::broadcast(&app, "playback", &data);
             emit_if_visible(&app, "player://playback", data);
         }
         "queue" => {
             state.0.lock().unwrap().queue = Some(data.clone());
+            crate::remote::broadcast(&app, "queue", &data);
             emit_if_visible(&app, "player://queue", data);
         }
         "browse" => crate::library::resolve(&app.state::<crate::library::Pending>(), &data),
@@ -271,12 +273,18 @@ fn set_logged_in(app: &AppHandle, logged_in: bool) {
     };
     if changed {
         let _ = app.emit_to(MAIN_LABEL, "player://auth", logged_in);
+        crate::remote::broadcast(app, "auth", &Value::Bool(logged_in));
     }
 }
 
 #[tauri::command]
 pub fn player_status(state: State<'_, PlayerState>) -> Snapshot {
     state.0.lock().unwrap().clone()
+}
+
+/// The latest player state, for the phone remote (remote.rs).
+pub fn snapshot(app: &AppHandle) -> Snapshot {
+    app.state::<PlayerState>().0.lock().unwrap().clone()
 }
 
 /// Show the player window so the user can sign in. If it's parked on another page

@@ -173,7 +173,21 @@ export function install() {
 
   // Which songs the pretend playlists hold ("playlistId|videoId"), for the "Add to playlist" ticks.
   const inPlaylist = new Set<string>();
-  let settings = { discordPresence: true, audioOnly: true, verboseLogs: false, checkForUpdates: true };
+  let settings = { discordPresence: true, audioOnly: true, verboseLogs: false, checkForUpdates: true, phoneRemote: false };
+  let remoteDevices = [
+    { id: "preview1", name: "iPhone", pairedAt: Date.now() / 1000 - 86400 * 9, lastSeen: Date.now() / 1000 - 300 },
+  ];
+  // A stand-in QR code (the real one is made by the app): a checkerboard with finder squares.
+  const fakeQr = () => {
+    const cells: string[] = [];
+    for (let y = 0; y < 25; y++)
+      for (let x = 0; x < 25; x++) {
+        const finder = (x < 7 || x > 17) && y < 7 ? true : x < 7 && y > 17;
+        const on = finder ? (x % 18 === 0 || x % 18 === 6 || y % 18 === 0 || y % 18 === 6 || (x % 18 > 1 && x % 18 < 5 && y % 18 > 1 && y % 18 < 5)) : (x * 7 + y * 13) % 5 < 2;
+        if (on) cells.push(`<rect x="${x}" y="${y}" width="1" height="1"/>`);
+      }
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 25 25" shape-rendering="crispEdges">${cells.join("")}</svg>`;
+  };
 
   mockIPC(
     (cmd, args) => {
@@ -302,7 +316,25 @@ export function install() {
           return settings;
         case "settings_set":
           settings = { ...settings, ...a.patch };
+          if ("phoneRemote" in (a.patch ?? {}))
+            setTimeout(() => emit("remote://status", { running: settings.phoneRemote, error: null, address: "http://192.168.1.20:47820/remote" }), 300);
           return settings;
+        case "remote_status":
+          return { running: settings.phoneRemote, error: null, address: "http://192.168.1.20:47820/remote" };
+        case "remote_pair_start":
+          // Pretend a phone pairs a few seconds after the dialog opens.
+          setTimeout(() => {
+            remoteDevices = [...remoteDevices, { id: `p${Date.now()}`, name: "Android phone", pairedAt: Date.now() / 1000, lastSeen: Date.now() / 1000 }];
+            emit("remote://paired", { name: "Android phone" });
+          }, 6000);
+          return { address: "http://192.168.1.20:47820/remote", code: "4821", qrSvg: fakeQr(), expiresInSecs: 300 };
+        case "remote_pair_stop":
+          return null;
+        case "remote_devices":
+          return remoteDevices;
+        case "remote_forget":
+          remoteDevices = remoteDevices.filter((d) => d.id !== a.id);
+          return null;
         case "app_info":
           return {
             name: "youtube-music-native",

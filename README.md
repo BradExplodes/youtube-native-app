@@ -22,6 +22,7 @@ Designed to be as lightweight as possible, targeting 20-60MB of RAM used while m
 - **Equalizer.**
 - **Windows integration:** media keys, the Windows media overlay with artwork, and play/pause/skip buttons on the taskbar thumbnail.
 - **Discord status:** optionally show "Listening to…" on your Discord profile.
+- **Phone remote:** optionally control the app from your phone's browser over your home Wi-Fi: playback, speed, the queue, Home, search and your library, with optional lock-screen controls. Pair once by scanning a QR code or typing a 4-digit code, then add it to your home screen.
 - **Listening history** and play stats, stored locally.
 - **Keyboard-first:** shortcuts for nearly everything (press `?` in the app to see them all), and the whole interface works without a mouse.
 - **Audio-only mode** to skip loading video.
@@ -42,6 +43,7 @@ The app keeps itself up to date. When a new version is out, it offers to install
 - You sign in on YouTube's own sign-in page, shown inside the app. Your password never passes through this app's code.
 - Your login session is stored only in the app's local WebView2 profile on your computer.
 - The app talks to YouTube/Google for music, LRCLIB for lyrics and, if you turn it on, the Discord app running on your own computer. It doesn't use analytics or telemetry, and it has no servers of its own.
+- The phone remote is off by default. When you turn it on, the app answers only devices on your local network, and only phones you've paired can control it. It never goes through the internet.
 - Settings, history and logs live in your local app data folder. **Settings → Open log folder** takes you there.
 
 ## Building from source
