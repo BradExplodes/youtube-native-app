@@ -109,19 +109,15 @@
     {/each}
   </div>
 
-  <div class="app-actions">
+  <div class="window-controls">
     <button
-      class="icon-btn"
       class:on={nav.route.kind === "settings"}
       aria-label="Settings"
       title="Settings (Ctrl+,)"
       onclick={() => nav.go({ kind: "settings" })}
     >
-      <Settings size={19} />
+      <Settings size={16} />
     </button>
-  </div>
-
-  <div class="window-controls">
     <button aria-label="Minimize" onclick={() => win.minimize()}><Minus size={16} /></button>
     <button aria-label={maximized ? "Restore" : "Maximize"} onclick={() => win.toggleMaximize()}>
       {#if maximized}<Copy size={13} />{:else}<Square size={13} />{/if}
@@ -282,11 +278,7 @@
   .close:hover {
     color: var(--text);
   }
-  .app-actions {
-    display: flex;
-    align-items: center;
-    padding-right: 8px;
-  }
+  /* Settings, then minimize / maximize / close, along the top edge. */
   .window-controls {
     display: flex;
     align-self: flex-start;
@@ -301,6 +293,9 @@
   .window-controls button:hover {
     color: var(--text);
     background: rgb(255 255 255 / 0.08);
+  }
+  .window-controls button.on {
+    color: var(--accent);
   }
   .window-controls .quit:hover {
     background: #c42b1c;
