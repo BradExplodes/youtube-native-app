@@ -115,13 +115,14 @@ pub fn run() {
         .on_window_event(|window, event| match (window.label(), event) {
             // Closing our UI quits the whole app (the hidden player included).
             ("main", WindowEvent::CloseRequested { .. }) => window.app_handle().exit(0),
-            // Minimized: let WebView2 trim our UI's memory until it's back on screen.
+            // Minimized: our UI stops drawing and WebView2 can trim its memory, until
+            // it's back on screen.
             ("main", WindowEvent::Resized(_)) => {
                 let minimized = window.is_minimized().unwrap_or(false);
                 if MAIN_MINIMIZED.swap(minimized, Ordering::Relaxed) != minimized {
                     #[cfg(target_os = "windows")]
                     if let Some(w) = window.app_handle().get_webview_window("main") {
-                        webview::set_low_memory(&w, minimized);
+                        webview::set_minimized(&w, minimized);
                     }
                     player::main_minimized(window.app_handle(), minimized);
                 }
