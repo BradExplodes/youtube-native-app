@@ -264,16 +264,6 @@ kbd {
 }
 
 /* ------------------------------------------------------------------ motion */
-@keyframes eq {
-  0%,
-  100% {
-    transform: scaleY(0.35);
-  }
-  50% {
-    transform: scaleY(1);
-  }
-}
-
 /* Nothing animates while the window is hidden or minimized. */
 :root.hidden *,
 :root.hidden *::before,
