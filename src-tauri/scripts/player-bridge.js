@@ -536,6 +536,33 @@
   }, 500);
 
   // ---------------------------------------------------------------- controls
+  // Counts the commands you give (play, pause, load, skip…), so something started on
+  // your behalf can tell whether you've done anything since.
+  let commandCount = 0;
+
+  // A song you pick should play. The first one after startup didn't: YouTube Music
+  // loaded it, ready to go, but left it unstarted (state -1) until something called
+  // play once. (The startup restore's song sits there unstarted too, which is why it
+  // looked paused.) So if a song you loaded settles anywhere but playing or buffering,
+  // start it, unless you've given another command since (pressing pause, say).
+  function playWhenLoaded() {
+    const asked = commandCount;
+    let tries = 0;
+    let stuck = 0;
+    const check = setInterval(() => {
+      const p = player();
+      const state = p?.getPlayerState?.();
+      if (state === 1 || commandCount !== asked || ++tries > 20) return clearInterval(check);
+      // Not playing (1) or buffering (3) twice running: settled there, not just passing
+      // through on the way in.
+      stuck = state === 3 ? 0 : stuck + 1;
+      if (stuck < 2) return;
+      clearInterval(check);
+      send("log", `load: left in state ${state}, starting it`);
+      p.playVideo?.();
+    }, 250);
+  }
+
   let lastLoad = { key: "", at: 0 };
   function load({ videoId, playlistId, startTimeSeconds }, onDone) {
     // The same request twice in quick succession (e.g. a double-click) is one request.
@@ -661,16 +688,20 @@
     load: (req) => {
       contextPlaylist = req.playlistId || null;
       load(req, () => {
+        playWhenLoaded();
         if (shuffleOn) syncShuffle();
       });
     },
     // A list of our own (a mix made from your history): the first song plays and the
     // rest go into the queue right after it. YouTube Music's radio carries on after them.
     loadList: ({ videoIds }) => {
-      const ids = (Array.isArray(videoIds) ? videoIds : []).map(String).filter((v) => /^[\w-]{11}$/.test(v)).slice(0, 200);
+      const ids = (Array.isArray(videoIds) ? videoIds : []).map(String).filter((v) => /^[\w-]{11}$/.test(v)).slice(0, 500);
       if (!ids.length) return;
       contextPlaylist = null;
-      load({ videoId: ids[0] }, () => queueAfterCurrent(ids.slice(1)));
+      load({ videoId: ids[0] }, () => {
+        playWhenLoaded();
+        queueAfterCurrent(ids.slice(1));
+      });
     },
     queueJump,
     queueMove,
@@ -772,7 +803,10 @@
   window.__ytmn = {
     command(cmd) {
       const fn = cmd && commands[cmd.action];
-      if (cmd && !["seek", "seekBy", "volume", "rate", "repeat", "shuffle"].includes(cmd.action)) releaseHold();
+      if (cmd && !["seek", "seekBy", "volume", "rate", "repeat", "shuffle"].includes(cmd.action)) {
+        commandCount++;
+        releaseHold();
+      }
       if (cmd && cmd.action === "load") send("log", `load ${JSON.stringify(cmd)}`);
       try {
         if (fn) fn(cmd);
