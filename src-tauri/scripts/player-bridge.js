@@ -325,6 +325,52 @@
     scheduleQueue();
   }
 
+  // ---- a list of our own playing (a mix, a filtered playlist). YouTube Music's shuffle
+  // only shuffles its own playlists: songs we put in the queue stay in order. So for
+  // these we shuffle the songs still to come ourselves, and put them back in the
+  // list's order when shuffle goes off.
+  let ownList = null; // its video ids, in the list's order
+  function shuffleOwn(on) {
+    const q = queueEl();
+    const state = q?.getState?.()?.queue;
+    if (!ownList || !q?.dispatch || !state?.items) return;
+    const own = new Set(ownList);
+    // The songs after the current one that came from the list (YouTube Music's own
+    // additions after them stay where they are).
+    const base = (state.selectedItemIndex ?? -1) + 1;
+    const block = [];
+    for (let i = base; i < state.items.length; i++) {
+      const id = storeItemIds(state.items[i]).find((v) => own.has(v));
+      if (!id) break;
+      block.push(id);
+    }
+    if (block.length < 2) return;
+    let want;
+    if (on) {
+      want = block.slice();
+      for (let i = want.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [want[i], want[j]] = [want[j], want[i]];
+      }
+    } else {
+      const order = new Map(ownList.map((id, i) => [id, i]));
+      want = block.slice().sort((a, b) => order.get(a) - order.get(b));
+    }
+    // Put each song in its place in turn, one move at a time (as dragging does).
+    const now = block.slice();
+    try {
+      for (let k = 0; k < want.length; k++) {
+        const j = now.indexOf(want[k], k);
+        if (j === k || j < 0) continue;
+        q.dispatch({ type: "MOVE_ITEM", payload: { fromIndex: base + j, toIndex: base + k } });
+        now.splice(k, 0, now.splice(j, 1)[0]);
+      }
+    } catch (e) {
+      send("log", `shuffleOwn failed: ${e}`);
+    }
+    scheduleQueue();
+  }
+
   // Put songs into the queue straight after the one playing, the way YouTube Music's own
   // "Play next" does: fetch their queue entries, then add them to the queue's store.
   async function queueAfterCurrent(videoIds) {
@@ -356,7 +402,7 @@
         },
       });
       send("log", `loadList: queued ${items.length} of ${videoIds.length} after the current song`);
-      if (shuffleOn) syncShuffle();
+      if (shuffleOn) shuffleOwn(true);
       scheduleQueue();
     } catch (e) {
       send("log", `loadList failed: ${(e && e.stack) || e}`);
@@ -681,12 +727,14 @@
     },
     shuffle: ({ on }) => {
       shuffleOn = !!on;
-      syncShuffle();
+      if (ownList) shuffleOwn(shuffleOn);
+      else syncShuffle();
       report(true);
     },
     // Something new from our UI: it becomes the context, shuffled if shuffle is on.
     load: (req) => {
       contextPlaylist = req.playlistId || null;
+      ownList = null;
       load(req, () => {
         playWhenLoaded();
         if (shuffleOn) syncShuffle();
@@ -698,6 +746,7 @@
       const ids = (Array.isArray(videoIds) ? videoIds : []).map(String).filter((v) => /^[\w-]{11}$/.test(v)).slice(0, 500);
       if (!ids.length) return;
       contextPlaylist = null;
+      ownList = ids;
       load({ videoId: ids[0] }, () => {
         playWhenLoaded();
         queueAfterCurrent(ids.slice(1));
