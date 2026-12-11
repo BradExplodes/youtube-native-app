@@ -37,6 +37,10 @@
     else if (info || (page.error && notFound(page.error))) nav.missing(route);
   });
 
+  /** Most songs a filtered list queues when you play it: it plays like a mix, each one
+   *  added to the player's queue, which stays in memory while the app is minimized. */
+  const MAX_FILTERED_QUEUE = 500;
+
   // ---- find in this list: every word must appear in the title, artists or album,
   // ignoring case and accents. Loads the rest of a long list so nothing is missed.
   let filterText = $state("");
@@ -52,13 +56,11 @@
     return h;
   };
   const words = $derived(fold(filterText).split(/\s+/).filter(Boolean));
-  /** Matching rows with their place in the full list, or null when not filtering. */
+  /** The matching rows, or null when not filtering. */
   const matches = $derived(
-    words.length
-      ? page.tracks.flatMap((t, i) => (words.every((w) => haystack(t).includes(w)) ? [{ t, i }] : []))
-      : null,
+    words.length ? page.tracks.filter((t) => words.every((w) => haystack(t).includes(w))) : null,
   );
-  const shownTracks = $derived(matches ? matches.map((m) => m.t) : page.tracks);
+  const shownTracks = $derived(matches ?? page.tracks);
   $effect(() => {
     if (words.length) page.all();
   });
@@ -72,10 +74,19 @@
     isPlaylist && !!info?.owned && !matches && page.tracks.length > 1 && page.tracks.every((t) => t.setVideoId),
   );
 
+  /** Play row `index` of the rows shown. */
   function play(index: number) {
-    const t = page.tracks[index];
+    const t = shownTracks[index];
     if (!t) return;
     player.context = browseId;
+    if (matches) {
+      // Filtered: just the matches, in the order shown, from this one on. (Shuffle then
+      // shuffles them too: it works on the queue.)
+      const rest = shownTracks.slice(index + 1).filter((m) => m.available);
+      const videoIds = [t, ...rest].slice(0, MAX_FILTERED_QUEUE).map((m) => m.videoId);
+      playerCmd({ action: "loadList", videoIds });
+      return;
+    }
     // Playing inside the list's own playlist keeps the queue going through it.
     playerCmd({ action: "load", videoId: t.videoId, playlistId: info?.playlistId });
   }
@@ -86,7 +97,7 @@
       playerCmd({ action: "toggle" });
       return;
     }
-    const first = page.tracks.findIndex((t) => t.available);
+    const first = shownTracks.findIndex((t) => t.available);
     if (first >= 0) play(first);
   }
 
@@ -105,14 +116,14 @@
     tracks={shownTracks}
     showAlbum={!isAlbum}
     showArt={!isAlbum}
-    play={(i) => play(matches ? matches[i].i : i)}
+    {play}
     openAlbum={(id) => nav.go({ kind: "list", browseId: id })}
     nearEnd={matches ? undefined : () => page.more()}
     scrollKey={browseId}
     reorder={canReorder ? (from, gap) => moveInPlaylist(browseId, from, gap) : undefined}
     dropAtEnd={!page.hasMore}
     menuFor={(t, i) =>
-      songMenu(t, { play: () => play(matches ? matches[i].i : i), inPlaylist: info.owned ? browseId : undefined })}
+      songMenu(t, { play: () => play(i), inPlaylist: info.owned ? browseId : undefined })}
   >
     {#snippet header()}
       <header class="hero" role="group" aria-label="Playlist" oncontextmenu={(e) => isPlaylist && menu.show(e, listMenu())}>
@@ -208,7 +219,9 @@
     {/snippet}
   </TrackList>
   {#if page.error}
-    <p class="inline-error">Couldn't load more tracks: {page.error}</p>
+    <p class="inline-error">
+      {page.hasMore ? "Couldn't load more tracks" : "Couldn't check this list for changes"}: {page.error}
+    </p>
   {/if}
 {/if}
 

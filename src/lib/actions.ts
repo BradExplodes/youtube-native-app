@@ -40,11 +40,11 @@ export async function setLiked(song: SongRef, liked: boolean) {
   try {
     await ytmCall(liked ? "like/like" : "like/removelike", { target: { videoId: song.videoId } });
     toasts.show(liked ? "Added to Liked Songs" : "Removed from Liked Songs");
-    // A new like goes to the top of Liked Songs: fetch it again to show it there.
+    // A new like goes to the top of Liked Songs: check the top again to show it there.
     if (liked) page?.refresh();
   } catch (e) {
     likes.set(song.videoId, before);
-    if (!liked) page?.refresh();
+    if (!liked) page?.refresh(true);
     toasts.error(`Couldn't ${liked ? "like" : "unlike"} "${song.title}": ${message(e)}`);
   }
 }
@@ -121,7 +121,7 @@ export async function removeSongFromPlaylist(browseId: string, song: SongRef, ac
     library.playlists.reload();
   } catch (e) {
     memberships.mark(song.videoId, browseId, true);
-    page?.refresh();
+    page?.refresh(true);
     toasts.error(`Couldn't remove "${song.title}" from ${title}: ${message(e)}`);
   }
 }
@@ -139,7 +139,7 @@ export async function removeFromPlaylist(browseId: string, song: SongRef & { set
     toasts.show(`Removed from ${title}`);
     library.playlists.reload();
   } catch (e) {
-    page?.refresh();
+    page?.refresh(true);
     toasts.error(`Couldn't remove "${song.title}" from ${title}: ${message(e)}`);
   }
 }
@@ -168,7 +168,7 @@ export function moveInPlaylist(browseId: string, from: number, gap: number) {
       await editPlaylist(browseId, [action]);
     } catch (e) {
       // Show the order YouTube Music actually has.
-      page.refresh();
+      page.refresh(true);
       toasts.error(`Couldn't move "${moved.title}" in ${playlistTitle(browseId)}: ${message(e)}`);
     }
   });

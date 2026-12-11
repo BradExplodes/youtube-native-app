@@ -1,5 +1,8 @@
 // Your library (playlists, albums, artists) and the track-list pages you open.
-// Everything is fetched on demand and kept for the session.
+// Everything is fetched on demand and kept for the session; playlists and Liked Songs
+// are also saved to disk (see TrackPage).
+import { invoke } from "@tauri-apps/api/core";
+import { logWarn } from "$lib/ipc";
 import { BROWSE, browseRaw } from "$lib/ytm/api";
 import {
   parseLibraryAlbums,
@@ -13,7 +16,9 @@ import {
 } from "$lib/ytm/parse";
 import { parseArtistPage } from "$lib/ytm/search";
 import { EXPLORE_LINKS, parseShelfContinuation, parseShelfPage } from "$lib/ytm/shelves";
+import { softMerge, songCount } from "$lib/ytm/trackIndex";
 import { likes } from "$lib/stores/likes.svelte";
+import { notFound } from "$lib/stores/nav.svelte";
 import { ui } from "$lib/stores/ui.svelte";
 import type { ArtistPage, BrowseLink, Card, Chip, LibraryArtist, Shelf, Track, TrackListPage } from "$lib/ytm/types";
 
@@ -65,7 +70,40 @@ class Collection<T> {
   }
 }
 
-/** One open track list. Tracks after the first batch load as you scroll. */
+/** Lists we keep a saved copy of: playlists and Liked Songs (not albums or artists). */
+const indexed = (browseId: string) => browseId.startsWith("VL");
+/** Coming back to a list checks it for changes at most this often. */
+const RECHECK_MS = 30_000;
+/** 20,000 songs: far past YouTube Music's 5,000-song playlist limit (Liked Songs has none). */
+const MAX_BATCHES = 200;
+/** Bumped when the saved format changes, so old copies are ignored. */
+const INDEX_VERSION = 1;
+
+/** A list's saved copy, as kept on disk (index.rs). */
+interface SavedList {
+  v: number;
+  info: TrackListPage;
+  tracks: Track[];
+  /** YouTube Music's song count when the copy was last in step with it. */
+  count?: number;
+}
+
+/** The page's details without its rows (they're kept in `tracks`). */
+const detailsOf = (page: TrackListPage): TrackListPage => ({ ...page, tracks: [], continuation: undefined });
+
+/**
+ * One open track list.
+ *
+ * Playlists and Liked Songs keep a saved copy on disk, shown (and searchable) as soon
+ * as the list opens. The first time a list is opened in a session it's downloaded in
+ * full (a "hard" refresh) and the copy replaced; after that, opening it again only
+ * fetches the first batch (a "soft" refresh), which is enough to pick up songs added
+ * at the top, and falls back to a full download when it isn't. Nothing is checked in
+ * the background: only lists you open, when you open them.
+ *
+ * Other lists (albums, a library artist's songs) load the first batch, then more as
+ * you scroll.
+ */
 export class TrackPage {
   info = $state.raw<TrackListPage | null>(null);
   tracks = $state.raw<Track[]>([]);
@@ -73,7 +111,28 @@ export class TrackPage {
   error = $state<string | null>(null);
   private continuation = $state<string | undefined>(undefined);
 
-  constructor(readonly browseId: string) {}
+  // ---- saved copy (indexed lists only)
+  private readonly indexed: boolean;
+  /** Reading the saved copy from disk (once per session). */
+  private restoring: Promise<void> | null = null;
+  /** The refresh under way. */
+  private sync: Promise<void> | null = null;
+  /** Another refresh asked for while one was under way: run it after. */
+  private again: "soft" | "hard" | null = null;
+  /** Downloaded in full this session. */
+  private fresh = false;
+  /** YouTube Music's song count when `tracks` was last in step with it. */
+  private count: number | undefined;
+  private checkedAt = 0;
+  /** Changes made here (removed or moved rows), to notice ones made mid-refresh. */
+  private edits = 0;
+  private saveTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Waiting for something to show (the first batch of a list with no saved copy). */
+  private waiting: (() => void)[] = [];
+
+  constructor(readonly browseId: string) {
+    this.indexed = indexed(browseId);
+  }
 
   get hasMore() {
     return !!this.continuation;
@@ -83,16 +142,151 @@ export class TrackPage {
     return this.browseId === BROWSE.likedSongs;
   }
 
+  /** Show the list (called each time it's opened). Resolves once there's something to
+   *  show; a saved list carries on refreshing in the background. */
   async load() {
-    if (this.loading || this.info) return;
-    await this.fetchFirst();
+    if (!this.indexed) {
+      if (this.loading || this.info) return;
+      return this.fetchFirst();
+    }
+    if (!this.info) await (this.restoring ??= this.restore());
+    const sync = this.update();
+    if (!this.info && sync) await new Promise<void>((done) => this.waiting.push(done));
   }
 
-  /** Load the first batch again (after you change the list), keeping the old one on
-   *  screen meanwhile. Batches further down load again as you scroll. */
-  async refresh() {
-    if (!this.info) return; // never opened: it loads fresh when it is
-    await this.fetchFirst();
+  /** Check the list again (after changing it here): just the top, unless `hard`. A list
+   *  that was never opened is left alone. */
+  async refresh(hard = false) {
+    if (!this.indexed) {
+      if (!this.info) return; // never opened: it loads fresh when it is
+      return this.fetchFirst();
+    }
+    if (!this.info && !this.sync) return;
+    await this.update(true, hard);
+  }
+
+  /** Start a refresh if one is due. Returns the one under way, if any. */
+  private update(force = false, hard = false): Promise<void> | null {
+    if (this.sync) {
+      if (hard || force) this.again = hard || this.again === "hard" ? "hard" : "soft";
+      return this.sync;
+    }
+    hard ||= !this.fresh;
+    if (!hard && !force && Date.now() - this.checkedAt < RECHECK_MS) return null;
+    this.sync = this.run(hard).finally(() => {
+      this.sync = null;
+      this.showWaiting();
+    });
+    return this.sync;
+  }
+
+  private async run(hard: boolean) {
+    this.loading = true;
+    this.error = null;
+    this.again = null;
+    try {
+      // A change made here while fetching may or may not be in what came back: if one
+      // was, go again (a few times at most).
+      for (let pass = 0; pass < 4; pass++) {
+        const edits = this.edits;
+        const first = parseTrackListPage(await browseRaw({ browseId: this.browseId }));
+        this.showDetails(first);
+        const count = songCount(first.secondSubtitle);
+        const merged = hard ? null : softMerge(this.tracks, this.count, first.tracks, count, !!first.continuation);
+        if (merged) {
+          if (merged !== this.tracks) this.tracks = merged;
+          this.continuation = undefined;
+          likes.note(first.tracks, this.isLiked);
+        } else {
+          await this.download(first);
+          this.fresh = true;
+        }
+        if (this.edits !== edits) continue;
+        this.count = count;
+        this.checkedAt = Date.now();
+        this.save();
+        if (!this.again) break;
+        hard = this.again === "hard";
+        this.again = null;
+      }
+    } catch (e) {
+      this.error = message(e);
+      // Deleted elsewhere: drop it (the open tab goes back Home) and its saved copy.
+      if (notFound(this.error)) {
+        this.info = null;
+        this.tracks = [];
+        this.fresh = false;
+        this.count = undefined;
+        invoke("index_forget", { browseId: this.browseId }).catch(() => {});
+      }
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  /** Download the whole list, starting from its first batch. With a saved copy on
+   *  screen it's swapped for the new one at the end; with none, rows show as they come. */
+  private async download(first: TrackListPage) {
+    const swap = this.tracks.length > 0 && !this.continuation;
+    const rows = [...first.tracks];
+    let token = first.continuation;
+    likes.note(first.tracks, this.isLiked);
+    if (!swap) {
+      this.tracks = first.tracks;
+      this.continuation = token;
+      this.showWaiting();
+    }
+    for (let i = 0; token && i < MAX_BATCHES; i++) {
+      const batch = parseTrackContinuation(await browseRaw({ continuation: token }), first.byline);
+      rows.push(...batch.tracks);
+      likes.note(batch.tracks, this.isLiked);
+      token = batch.continuation;
+      if (!swap) {
+        this.tracks = rows.slice();
+        this.continuation = token;
+      }
+    }
+    this.tracks = rows;
+    this.continuation = token;
+  }
+
+  private showDetails(page: TrackListPage) {
+    this.info = detailsOf(page);
+    if (page.title) titles[this.browseId] = page.title;
+  }
+
+  private showWaiting() {
+    for (const done of this.waiting.splice(0)) done();
+  }
+
+  /** Show the saved copy, if there is one. */
+  private async restore() {
+    try {
+      const text = await invoke<string | null>("index_get", { browseId: this.browseId });
+      if (!text || this.info) return;
+      const saved = JSON.parse(text) as SavedList;
+      if (saved?.v !== INDEX_VERSION || !saved.info || !Array.isArray(saved.tracks)) return;
+      this.showDetails(saved.info);
+      this.tracks = saved.tracks;
+      this.count = saved.count;
+      likes.note(saved.tracks, this.isLiked);
+    } catch (e) {
+      logWarn(`Couldn't read the saved copy of ${this.browseId}: ${message(e)}`);
+    }
+  }
+
+  /** Save the copy a moment from now (several changes in a row are one write). Only a
+   *  complete list is saved. */
+  private save() {
+    if (!this.indexed) return;
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      if (!this.info || this.continuation) return;
+      const saved: SavedList = { v: INDEX_VERSION, info: this.info, tracks: this.tracks, count: this.count };
+      invoke("index_put", { browseId: this.browseId, data: JSON.stringify(saved) }).catch((e) =>
+        logWarn(`Couldn't save a copy of ${this.browseId}: ${message(e)}`),
+      );
+    }, 1000);
   }
 
   private async fetchFirst() {
@@ -101,8 +295,7 @@ export class TrackPage {
     this.error = null;
     try {
       const page = parseTrackListPage(await browseRaw({ browseId: this.browseId }));
-      this.info = page;
-      if (page.title) titles[this.browseId] = page.title;
+      this.showDetails(page);
       this.tracks = page.tracks;
       likes.note(page.tracks, this.isLiked);
       this.continuation = page.continuation;
@@ -115,7 +308,13 @@ export class TrackPage {
 
   /** Take songs out of the list straight away (after removing them from the playlist). */
   remove(match: (t: Track) => boolean) {
+    const before = this.tracks.length;
     this.tracks = this.tracks.filter((t) => !match(t));
+    const removed = before - this.tracks.length;
+    if (!removed) return;
+    this.edits++;
+    if (this.count !== undefined) this.count = Math.max(0, this.count - removed);
+    this.save();
   }
 
   /** Move a row into the gap before row `gap` straight away (after dragging it there). */
@@ -125,16 +324,20 @@ export class TrackPage {
     if (!row) return;
     next.splice(gap > from ? gap - 1 : gap, 0, row);
     this.tracks = next;
+    this.edits++;
+    this.save();
   }
 
   /** Show new details straight away (after editing the playlist). */
   patch(info: Partial<TrackListPage>) {
     if (this.info) this.info = { ...this.info, ...info };
     if (info.title) titles[this.browseId] = info.title;
+    this.save();
   }
 
-  /** Load every remaining batch (for filtering the whole list). */
+  /** Every row (for filtering the whole list). */
   async all() {
+    if (this.sync) await this.sync;
     while (this.continuation && !this.error) {
       const before = this.continuation;
       await this.more();
@@ -142,15 +345,17 @@ export class TrackPage {
     }
   }
 
-  /** Fetch the next batch (called when scrolling near the end). */
+  /** Fetch the next batch (called when scrolling near the end). A saved list being
+   *  downloaded is already fetching every batch. */
   async more() {
-    if (this.loading || !this.continuation) return;
+    if (this.loading || this.sync || !this.continuation) return;
     this.loading = true;
     try {
       const batch = parseTrackContinuation(await browseRaw({ continuation: this.continuation }), this.info?.byline);
       this.tracks = [...this.tracks, ...batch.tracks];
       likes.note(batch.tracks, this.isLiked);
       this.continuation = batch.continuation;
+      this.save();
     } catch (e) {
       this.error = message(e);
     } finally {
@@ -289,6 +494,7 @@ class Library {
   /** Drop a page that no longer exists (a deleted playlist). */
   forget(browseId: string) {
     this.pages.delete(browseId);
+    invoke("index_forget", { browseId }).catch(() => {});
   }
 }
 

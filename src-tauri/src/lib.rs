@@ -3,6 +3,7 @@ mod devtest;
 #[cfg(target_os = "windows")]
 mod discord;
 mod history;
+mod index;
 mod mixes;
 mod library;
 #[cfg(target_os = "windows")]
@@ -72,6 +73,9 @@ pub fn run() {
             settings::ui_log,
             history::history_recent,
             history::history_stats,
+            index::index_get,
+            index::index_put,
+            index::index_forget,
             mixes::history_mixes,
             mixes::history_play_counts,
             remote::remote_status,
