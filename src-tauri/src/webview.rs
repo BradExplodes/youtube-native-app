@@ -6,6 +6,10 @@
 //!
 //! Our UI is also made invisible while minimized (`set_hidden`): otherwise WebView2
 //! keeps drawing it, animations and all, at the display's full refresh rate.
+//!
+//! Never make the player invisible. Chromium defers loading media in a hidden page
+//! until it is shown, so YouTube Music's player fetches audio but never starts:
+//! nothing plays (v1.2.2).
 
 use tauri::WebviewWindow;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -14,7 +18,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use windows_core::Interface;
 
-fn set_low_memory(window: &WebviewWindow, low: bool) {
+pub fn set_low_memory(window: &WebviewWindow, low: bool) {
     let label = window.label().to_string();
     let result = window.with_webview(move |webview| {
         let level = if low {

@@ -100,9 +100,10 @@ pub fn run() {
             thumbbar::init(app.handle(), &main);
             main.show()?;
             let _player = player::create_player_window(app.handle())?;
-            // Nobody looks at the player (outside sign-in), so it can run lean.
+            // Nobody looks at the player (outside sign-in), so it can run lean. Only
+            // lean: never invisible (see webview::set_low_memory).
             #[cfg(target_os = "windows")]
-            webview::set_hidden(&_player, true);
+            webview::set_low_memory(&_player, true);
             #[cfg(target_os = "windows")]
             media::init(app.handle());
             #[cfg(target_os = "windows")]

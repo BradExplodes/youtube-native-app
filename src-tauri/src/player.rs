@@ -359,5 +359,5 @@ pub fn send_command(app: &AppHandle, cmd: Value) -> Result<(), String> {
 pub fn set_player_shown(w: &WebviewWindow, shown: bool) {
     let _ = if shown { w.show() } else { w.hide() };
     #[cfg(target_os = "windows")]
-    crate::webview::set_hidden(w, !shown);
+    crate::webview::set_low_memory(w, !shown);
 }
