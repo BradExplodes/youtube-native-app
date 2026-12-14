@@ -41,3 +41,13 @@ export function softMerge(
   if (added === 0) return saved;
   return [...first, ...saved.slice(overlap)];
 }
+
+export const fold = (s: string) => s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+
+export function searchKey(t: Track) {
+  return fold([t.title, ...t.artists.map((a) => a.name), t.album?.name ?? ""].join(" "));
+}
+
+export function encodeRows(rows: Track[]) {
+  return rows.map((t) => JSON.stringify(searchKey(t)) + "\t" + JSON.stringify(t) + "\n").join("");
+}

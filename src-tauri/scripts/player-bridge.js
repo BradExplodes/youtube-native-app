@@ -44,6 +44,13 @@
     if (loggedIn === undefined) return;
     clearInterval(authTimer);
     send("auth", { loggedIn: !!loggedIn });
+    // The queue and controls are read from the DOM, not from the painted page.
+    // Skip layout/paint of the signed-in site while keeping scripts and media alive.
+    if (loggedIn && document.head) {
+      const style = document.createElement("style");
+      style.textContent = "ytmusic-app { content-visibility: hidden !important }";
+      document.head.appendChild(style);
+    }
   }, 500);
 
   // ---------------------------------------------------------------- light mode
@@ -117,13 +124,14 @@
     lighten(videoId);
     if (videoId !== lastVideoId) {
       lastVideoId = videoId;
+      currentQueueData = findQueueData(videoId);
       scheduleQueue(); // the "now playing" marker moved
       applySettings(); // YouTube may reset volume and speed for a new track
     }
     // Which track is this? The player knows straight away; the media-session info
     // (`meta`) lags behind after an in-app switch, so it's only used when it agrees.
     // The matching queue item has the nicest artist names and artwork.
-    const qd = queueDataById.get(videoId) || null;
+    const qd = currentQueueData;
     const metaFits = meta.title === vd.title || (qd && meta.title === runsText(qd.title));
     const qThumbs = (qd && qd.thumbnail && qd.thumbnail.thumbnails) || [];
     const state = {
@@ -202,18 +210,18 @@
   }
   const queueElements = () => queueEntries().map((e) => e.el);
 
-  // Queue data by video id (both versions of a pair, mapped to the song's data), so
-  // the now-playing info uses the same names and artwork as the queue panel.
-  let queueDataById = new Map();
-  function indexQueue() {
-    const map = new Map();
+  // Only the current song needs the site's rich queue metadata. For paired
+  // video/song rows prefer the primary song even while the video is playing.
+  let currentQueueData = null;
+  function findQueueData(videoId) {
+    if (!videoId) return null;
     for (const item of document.querySelectorAll("ytmusic-player-queue ytmusic-player-queue-item")) {
+      if (item.data?.videoId !== videoId) continue;
       const wrapper = item.closest("ytmusic-playlist-panel-video-wrapper-renderer");
-      const primary = wrapper && wrapper.querySelector("#primary-renderer ytmusic-player-queue-item");
-      const data = (primary && primary.data) || item.data;
-      if (item.data && item.data.videoId && data) map.set(item.data.videoId, data);
+      const primary = wrapper?.querySelector("#primary-renderer ytmusic-player-queue-item");
+      return primary?.data || item.data;
     }
-    queueDataById = map;
+    return null;
   }
 
   function navigateTo(el) {
@@ -255,7 +263,7 @@
   function scheduleQueue() {
     clearTimeout(queueTimer);
     queueTimer = setTimeout(() => {
-      indexQueue();
+      currentQueueData = findQueueData(lastVideoId);
       const items = readQueue();
       const json = JSON.stringify(items);
       if (json === lastQueue) return;
@@ -269,9 +277,9 @@
   const observer = new MutationObserver(scheduleQueue);
   setInterval(() => {
     const q = document.querySelector("ytmusic-player-queue");
-    if (q && q !== observed) {
+    if (q !== observed) {
       observer.disconnect();
-      observer.observe(q, { childList: true, subtree: true, attributes: true, attributeFilter: ["selected"] });
+      if (q) observer.observe(q, { childList: true, subtree: true, attributes: true, attributeFilter: ["selected"] });
       observed = q;
       scheduleQueue();
     }

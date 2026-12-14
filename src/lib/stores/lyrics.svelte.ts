@@ -1,3 +1,4 @@
+import { Recent } from "$lib/cache";
 // Lyrics for the song playing now. Time-synced lyrics come from LRCLIB (lrclib.net, a
 // free, open lyrics database: it's sent the song's title, artist, album and length).
 // When it has none, YouTube Music's own lyrics are shown, as plain text.
@@ -121,14 +122,14 @@ class LyricsStore {
   lyrics = $state.raw<Lyrics | null>(null);
   loading = $state(false);
   error = $state<string | null>(null);
-  private cache = new Map<string, Lyrics | null>();
+  private cache = new Recent<Lyrics | null>(12);
 
   async load(song: SongInfo) {
     if (song.videoId === this.videoId && (this.loading || this.lyrics || !this.error)) return;
     this.videoId = song.videoId;
     this.error = null;
-    if (this.cache.has(song.videoId)) {
-      this.lyrics = this.cache.get(song.videoId) ?? null;
+    if (this.cache.peek(song.videoId) !== undefined) {
+      this.lyrics = this.cache.use(song.videoId, () => null);
       this.loading = false;
       return;
     }
@@ -136,7 +137,7 @@ class LyricsStore {
     this.loading = true;
     try {
       const found = await find(song);
-      this.cache.set(song.videoId, found);
+      this.cache.use(song.videoId, () => found);
       if (this.videoId === song.videoId) this.lyrics = found;
     } catch (e) {
       if (this.videoId === song.videoId) this.error = e instanceof Error ? e.message : String(e);

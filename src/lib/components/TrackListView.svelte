@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { untrack } from "svelte";
+  import { fold, searchKey } from "$lib/ytm/trackIndex";
   import { Ellipsis, Pause, Play, Search, X } from "@lucide/svelte";
   import TrackList from "./TrackList.svelte";
   import { moveInPlaylist } from "$lib/actions";
@@ -28,7 +30,9 @@
   const sourcePlaying = $derived(isSource && !!player.playback?.playing);
 
   $effect(() => {
-    page.load();
+    const current = page;
+    untrack(() => current.load());
+    return () => current.compact();
   });
   // A tab reopened from last time whose playlist is gone (deleted elsewhere) becomes Home.
   $effect(() => {
@@ -45,24 +49,40 @@
   // ignoring case and accents. Loads the rest of a long list so nothing is missed.
   let filterText = $state("");
   let filterInput = $state<HTMLInputElement>();
-  const fold = (s: string) => s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
-  const haystacks = new WeakMap<Track, string>();
-  const haystack = (t: Track) => {
-    let h = haystacks.get(t);
-    if (h === undefined) {
-      h = fold([t.title, ...t.artists.map((a) => a.name), t.album?.name ?? ""].join(" "));
-      haystacks.set(t, h);
-    }
-    return h;
-  };
   const words = $derived(fold(filterText).split(/\s+/).filter(Boolean));
-  /** The matching rows, or null when not filtering. */
-  const matches = $derived(
-    words.length ? page.tracks.filter((t) => words.every((w) => haystack(t).includes(w))) : null,
-  );
+  // Search a paged copy without loading the remaining rows into this renderer.
+  const disk = $derived(page.hasMore ? page.snapshot : null);
+  let result = $state.raw<{ query: string[]; source: typeof disk; rows: Track[] } | null>(null);
+  const matches = $derived.by(() => {
+    if (!words.length) return null;
+    if (disk) return result?.query === words && result.source === disk ? result.rows : [];
+    return page.tracks.filter((t) => {
+      const key = searchKey(t);
+      return words.every((w) => key.includes(w));
+    });
+  });
   const shownTracks = $derived(matches ?? page.tracks);
   $effect(() => {
-    if (words.length) page.all();
+    const current = page;
+    const query = words;
+    const source = disk;
+    result = null;
+    if (!query.length) return;
+    if (!source) {
+      current.all();
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const rows = await current.search(query).catch(() => null);
+      if (cancelled) return;
+      if (rows) result = { query, source, rows };
+      else current.all();
+    }, 100);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   });
   $effect(() => {
     if (ui.filterFocus) filterInput?.focus();
@@ -82,8 +102,10 @@
     if (matches) {
       // Filtered: just the matches, in the order shown, from this one on. (Shuffle then
       // shuffles them too: it works on the queue.)
-      const rest = shownTracks.slice(index + 1).filter((m) => m.available);
-      const videoIds = [t, ...rest].slice(0, MAX_FILTERED_QUEUE).map((m) => m.videoId);
+      const videoIds = [t.videoId];
+      for (let i = index + 1; i < shownTracks.length && videoIds.length < MAX_FILTERED_QUEUE; i++) {
+        if (shownTracks[i].available) videoIds.push(shownTracks[i].videoId);
+      }
       playerCmd({ action: "loadList", videoIds });
       return;
     }
@@ -193,7 +215,7 @@
           <div class="find">
             {#if matches}
               <span class="filter-note">
-                {matches.length} of {page.tracks.length}{page.hasMore ? "+" : ""}{page.hasMore ? " · loading…" : ""}
+                {matches.length} of {disk?.total ?? page.tracks.length}{#if disk ? !result : page.hasMore} · loading…{/if}
               </span>
             {/if}
             <label class="filter" class:active={!!filterText}>

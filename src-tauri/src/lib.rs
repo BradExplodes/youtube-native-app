@@ -102,7 +102,7 @@ pub fn run() {
             let _player = player::create_player_window(app.handle())?;
             // Nobody looks at the player (outside sign-in), so it can run lean.
             #[cfg(target_os = "windows")]
-            webview::set_low_memory(&_player, true);
+            webview::set_hidden(&_player, true);
             #[cfg(target_os = "windows")]
             media::init(app.handle());
             #[cfg(target_os = "windows")]
@@ -122,7 +122,7 @@ pub fn run() {
                 if MAIN_MINIMIZED.swap(minimized, Ordering::Relaxed) != minimized {
                     #[cfg(target_os = "windows")]
                     if let Some(w) = window.app_handle().get_webview_window("main") {
-                        webview::set_minimized(&w, minimized);
+                        webview::set_hidden(&w, minimized);
                     }
                     player::main_minimized(window.app_handle(), minimized);
                 }

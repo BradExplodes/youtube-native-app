@@ -4,7 +4,7 @@
 //! memory out. Scripts and audio keep running. Used for the always-hidden player, and
 //! for our UI while it's minimized.
 //!
-//! Our UI is also made invisible while minimized (`set_minimized`): otherwise WebView2
+//! Our UI is also made invisible while minimized (`set_hidden`): otherwise WebView2
 //! keeps drawing it, animations and all, at the display's full refresh rate.
 
 use tauri::WebviewWindow;
@@ -14,7 +14,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use windows_core::Interface;
 
-pub fn set_low_memory(window: &WebviewWindow, low: bool) {
+fn set_low_memory(window: &WebviewWindow, low: bool) {
     let label = window.label().to_string();
     let result = window.with_webview(move |webview| {
         let level = if low {
@@ -41,21 +41,21 @@ pub fn set_low_memory(window: &WebviewWindow, low: bool) {
     }
 }
 
-/** Our UI was minimized or restored. Minimized, it stops drawing entirely (the page
+/** A window was hidden or restored. Hidden, it stops drawing entirely (the page
  *  sees itself as hidden: no animation frames, no GPU work) and its memory can be
  *  trimmed; restored, both come back. Without this a minimized window kept animating
  *  (the "now playing" bars cost ~40% of a GPU on a 520 Hz display). */
-pub fn set_minimized(window: &WebviewWindow, minimized: bool) {
+pub fn set_hidden(window: &WebviewWindow, hidden: bool) {
     let label = window.label().to_string();
     let result = window.with_webview(move |webview| {
         // SAFETY: a plain COM call on the webview's own controller, made on the UI
         // thread by `with_webview`.
-        if let Err(e) = unsafe { webview.controller().SetIsVisible(!minimized) } {
+        if let Err(e) = unsafe { webview.controller().SetIsVisible(!hidden) } {
             log::warn!("[webview] visibility for {label}: {e}");
         }
     });
     if let Err(e) = result {
         log::warn!("[webview] {e}");
     }
-    set_low_memory(window, minimized);
+    set_low_memory(window, hidden);
 }

@@ -26,6 +26,11 @@
       label: "Audio only",
       help: "Play the song version of tracks rather than the music video, and keep any video at the lowest quality. Uses less data, CPU and memory.",
     },
+    {
+      key: "hardwareAcceleration",
+      label: "Hardware acceleration",
+      help: "Use the GPU to reduce CPU load and improve scrolling. Leave off to save memory. Restart the app to apply changes.",
+    },
   ];
   const INTEGRATIONS: Toggle[] = [
     {

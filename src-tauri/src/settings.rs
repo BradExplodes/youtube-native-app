@@ -16,6 +16,8 @@ pub struct Settings {
     /// Prefer the audio ("Song") version of tracks and the lowest video quality, so the
     /// hidden player uses less data, CPU and memory.
     pub audio_only: bool,
+    /// WebView2 startup option shared by both windows.
+    pub hardware_acceleration: bool,
     /// Write debug detail to the log file, for tracking down a problem.
     pub verbose_logs: bool,
     /// Look for a new version on GitHub when the app starts (the Settings page can
@@ -30,6 +32,7 @@ impl Default for Settings {
         Self {
             discord_presence: true,
             audio_only: true,
+            hardware_acceleration: false,
             verbose_logs: false,
             check_for_updates: true,
             phone_remote: false,

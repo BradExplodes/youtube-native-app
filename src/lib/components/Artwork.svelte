@@ -16,12 +16,14 @@
     icon?: number;
     lazy?: boolean;
   }
-  let { src, fallback, kind = "song", icon, lazy = false }: Props = $props();
+  let { src, fallback, kind = "song", icon, lazy = true }: Props = $props();
 
   const ICONS = { album: Disc3, playlist: ListMusic, artist: MicVocal, song: Music, video: Clapperboard };
   const Icon = $derived(ICONS[kind]);
 
-  let failed = $state<string[]>([]);
+  // Drop failed URLs when a virtual row is reused for another cover.
+  let failure = $state.raw<{ src: typeof src; fallback: typeof fallback; urls: string[] } | null>(null);
+  const failed = $derived(failure && failure.src === src && failure.fallback === fallback ? failure.urls : []);
   const url = $derived([src, fallback].find((u) => !!u && !failed.includes(u)) ?? null);
   const show = $derived(!!url);
 </script>
@@ -34,7 +36,7 @@
       loading={lazy ? "lazy" : undefined}
       decoding="async"
       draggable="false"
-      onerror={() => url && (failed = [...failed, url])}
+      onerror={() => url && (failure = { src, fallback, urls: [...failed, url] })}
     />
   {:else}
     <span class="icon" style:--icon={icon ? `${icon}px` : undefined}>

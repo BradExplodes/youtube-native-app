@@ -173,7 +173,7 @@ export function install() {
 
   // Which songs the pretend playlists hold ("playlistId|videoId"), for the "Add to playlist" ticks.
   const inPlaylist = new Set<string>();
-  let settings = { discordPresence: true, audioOnly: true, verboseLogs: false, checkForUpdates: true, phoneRemote: false };
+  let settings = { discordPresence: true, audioOnly: true, hardwareAcceleration: false, verboseLogs: false, checkForUpdates: true, phoneRemote: false };
   let remoteDevices = [
     { id: "preview1", name: "iPhone", pairedAt: Date.now() / 1000 - 86400 * 9, lastSeen: Date.now() / 1000 - 300 },
   ];

@@ -1,6 +1,7 @@
 // Your library (playlists, albums, artists) and the track-list pages you open.
-// Everything is fetched on demand and kept for the session; playlists and Liked Songs
-// are also saved to disk (see TrackPage).
+// Keep only recent views in memory. Playlists also have a saved copy on disk.
+import { Recent } from "$lib/cache";
+import { untrack } from "svelte";
 import { invoke } from "@tauri-apps/api/core";
 import { logWarn } from "$lib/ipc";
 import { BROWSE, browseRaw } from "$lib/ytm/api";
@@ -15,10 +16,10 @@ import {
   parseTrackListPage,
 } from "$lib/ytm/parse";
 import { parseArtistPage } from "$lib/ytm/search";
-import { EXPLORE_LINKS, parseShelfContinuation, parseShelfPage } from "$lib/ytm/shelves";
-import { softMerge, songCount } from "$lib/ytm/trackIndex";
+import { EXPLORE_LINKS, SHELF_PAGES, parseShelfContinuation, parseShelfPage } from "$lib/ytm/shelves";
+import { encodeRows, softMerge, songCount } from "$lib/ytm/trackIndex";
 import { likes } from "$lib/stores/likes.svelte";
-import { notFound } from "$lib/stores/nav.svelte";
+import { nav, notFound } from "$lib/stores/nav.svelte";
 import { ui } from "$lib/stores/ui.svelte";
 import type { ArtistPage, BrowseLink, Card, Chip, LibraryArtist, Shelf, Track, TrackListPage } from "$lib/ytm/types";
 
@@ -77,10 +78,13 @@ const RECHECK_MS = 30_000;
 /** 20,000 songs: far past YouTube Music's 5,000-song playlist limit (Liked Songs has none). */
 const MAX_BATCHES = 200;
 /** Bumped when the saved format changes, so old copies are ignored. */
-const INDEX_VERSION = 1;
+const INDEX_VERSION = 2;
+const PAGE_SIZE = 200;
 
 /** A list's saved copy, as kept on disk (index.rs). */
 interface SavedList {
+  total: number;
+  revision: string;
   v: number;
   info: TrackListPage;
   tracks: Track[];
@@ -113,7 +117,7 @@ export class TrackPage {
 
   // ---- saved copy (indexed lists only)
   private readonly indexed: boolean;
-  /** Reading the saved copy from disk (once per session). */
+  /** Reading the first page from disk. */
   private restoring: Promise<void> | null = null;
   /** The refresh under way. */
   private sync: Promise<void> | null = null;
@@ -126,6 +130,13 @@ export class TrackPage {
   private checkedAt = 0;
   /** Changes made here (removed or moved rows), to notice ones made mid-refresh. */
   private edits = 0;
+  // Only an unchanged snapshot can be searched or paged from disk.
+  snapshot = $state.raw<SavedList | null>(null);
+  private offset = $state(0);
+  private reading: Promise<void> | null = null;
+  private removals: ((track: Track) => boolean)[] = [];
+  private writing: Promise<void> | null = null;
+  private discarded = false;
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
   /** Waiting for something to show (the first batch of a list with no saved copy). */
   private waiting: (() => void)[] = [];
@@ -135,7 +146,11 @@ export class TrackPage {
   }
 
   get hasMore() {
-    return !!this.continuation;
+    return !!this.continuation || this.offset > 0;
+  }
+
+  get busy() {
+    return !!this.reading || !!this.writing || this.loading || !!this.sync || !!this.saveTimer || !!this.restoring;
   }
 
   private get isLiked() {
@@ -149,7 +164,7 @@ export class TrackPage {
       if (this.loading || this.info) return;
       return this.fetchFirst();
     }
-    if (!this.info) await (this.restoring ??= this.restore());
+    if (!this.info) await (this.restoring ??= this.restore().finally(() => { this.restoring = null; }));
     const sync = this.update();
     if (!this.info && sync) await new Promise<void>((done) => this.waiting.push(done));
   }
@@ -175,6 +190,7 @@ export class TrackPage {
     if (!hard && !force && Date.now() - this.checkedAt < RECHECK_MS) return null;
     this.sync = this.run(hard).finally(() => {
       this.sync = null;
+      library.trim();
       this.showWaiting();
     });
     return this.sync;
@@ -192,9 +208,12 @@ export class TrackPage {
         const first = parseTrackListPage(await browseRaw({ browseId: this.browseId }));
         this.showDetails(first);
         const count = songCount(first.secondSubtitle);
-        const merged = hard ? null : softMerge(this.tracks, this.count, first.tracks, count, !!first.continuation);
+        const merged = hard || this.offset ? null : softMerge(this.tracks, this.count, first.tracks, count, !!first.continuation);
         if (merged) {
-          if (merged !== this.tracks) this.tracks = merged;
+          if (merged !== this.tracks) {
+            this.snapshot = null;
+            this.tracks = merged;
+          }
           this.continuation = undefined;
           likes.note(first.tracks, this.isLiked);
         } else {
@@ -214,6 +233,8 @@ export class TrackPage {
       // Deleted elsewhere: drop it (the open tab goes back Home) and its saved copy.
       if (notFound(this.error)) {
         this.info = null;
+        this.snapshot = null;
+        this.offset = 0;
         this.tracks = [];
         this.fresh = false;
         this.count = undefined;
@@ -228,7 +249,7 @@ export class TrackPage {
    *  screen it's swapped for the new one at the end; with none, rows show as they come. */
   private async download(first: TrackListPage) {
     const swap = this.tracks.length > 0 && !this.continuation;
-    const rows = [...first.tracks];
+    let rows = first.tracks;
     let token = first.continuation;
     likes.note(first.tracks, this.isLiked);
     if (!swap) {
@@ -238,14 +259,18 @@ export class TrackPage {
     }
     for (let i = 0; token && i < MAX_BATCHES; i++) {
       const batch = parseTrackContinuation(await browseRaw({ continuation: token }), first.byline);
-      rows.push(...batch.tracks);
+      if (swap) rows.push(...batch.tracks);
+      else rows = rows.concat(batch.tracks);
       likes.note(batch.tracks, this.isLiked);
       token = batch.continuation;
       if (!swap) {
-        this.tracks = rows.slice();
+        this.tracks = rows;
         this.continuation = token;
       }
     }
+    this.offset = 0;
+    this.removals = [];
+    this.snapshot = null;
     this.tracks = rows;
     this.continuation = token;
   }
@@ -259,34 +284,88 @@ export class TrackPage {
     for (const done of this.waiting.splice(0)) done();
   }
 
-  /** Show the saved copy, if there is one. */
+  private async read(start: number, words: string[] = []) {
+    const text = await invoke<string | null>("index_get", { browseId: this.browseId, start, words });
+    if (!text) return null;
+    const [header, ...rows] = text.split("\n");
+    const saved = JSON.parse(header) as SavedList;
+    if (saved.v === 1 && Array.isArray(saved.tracks)) return saved;
+    if (saved.v !== INDEX_VERSION || !saved.info || !Number.isSafeInteger(saved.total)) return null;
+    saved.tracks = rows.map((row) => JSON.parse(row) as Track);
+    return saved;
+  }
+
   private async restore() {
     try {
-      const text = await invoke<string | null>("index_get", { browseId: this.browseId });
-      if (!text || this.info) return;
-      const saved = JSON.parse(text) as SavedList;
-      if (saved?.v !== INDEX_VERSION || !saved.info || !Array.isArray(saved.tracks)) return;
+      const saved = await this.read(0);
+      if (!saved?.info || this.info) return;
       this.showDetails(saved.info);
       this.tracks = saved.tracks;
       this.count = saved.count;
+      if (saved.v === INDEX_VERSION) {
+        this.snapshot = saved;
+        if (saved.total > saved.tracks.length) this.offset = saved.tracks.length;
+      }
       likes.note(saved.tracks, this.isLiked);
     } catch (e) {
       logWarn(`Couldn't read the saved copy of ${this.browseId}: ${message(e)}`);
     }
   }
 
-  /** Save the copy a moment from now (several changes in a row are one write). Only a
-   *  complete list is saved. */
+  async search(words: string[]) {
+    const snapshot = this.snapshot;
+    const saved = await this.read(0, words);
+    if (!snapshot || snapshot !== this.snapshot || saved?.revision !== snapshot.revision) return null;
+    return saved.tracks;
+  }
+
+  // Release the tail when leaving a large list. The first page stays instant.
+  compact() {
+    if (!this.snapshot || this.busy || this.tracks.length <= PAGE_SIZE) return;
+    this.tracks = this.snapshot.tracks;
+    this.offset = this.tracks.length;
+  }
+
+  private async persist() {
+    if (!this.info || this.hasMore || this.discarded) return;
+    const tracks = this.tracks;
+    const header = {
+      v: INDEX_VERSION, info: this.info, count: this.count,
+      total: tracks.length, revision: crypto.randomUUID(),
+    };
+    for (let i = 0; i === 0 || i < tracks.length; i += PAGE_SIZE) {
+      if (this.discarded || tracks !== this.tracks) return;
+      const data = (i ? "" : JSON.stringify(header) + "\n") + encodeRows(tracks.slice(i, i + PAGE_SIZE));
+      await invoke("index_put", {
+        browseId: this.browseId, data, first: !i, last: i + PAGE_SIZE >= tracks.length,
+      });
+    }
+    if (tracks === this.tracks && !this.discarded) {
+      this.snapshot = { ...header, tracks: tracks.slice(0, PAGE_SIZE) };
+    }
+  }
+
   private save() {
-    if (!this.indexed) return;
+    if (!this.indexed || this.discarded) return;
     clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => {
-      if (!this.info || this.continuation) return;
-      const saved: SavedList = { v: INDEX_VERSION, info: this.info, tracks: this.tracks, count: this.count };
-      invoke("index_put", { browseId: this.browseId, data: JSON.stringify(saved) }).catch((e) =>
+      this.saveTimer = undefined;
+      const write = (this.writing ?? Promise.resolve()).then(() => this.persist()).catch((e) =>
         logWarn(`Couldn't save a copy of ${this.browseId}: ${message(e)}`),
-      );
+      ).finally(() => {
+        if (this.writing === write) this.writing = null;
+        const route = nav.route;
+        if (route.kind !== "list" || route.browseId !== this.browseId) this.compact();
+        library.trim();
+      });
+      this.writing = write;
     }, 1000);
+  }
+
+  async discard() {
+    this.discarded = true;
+    clearTimeout(this.saveTimer);
+    await this.writing;
   }
 
   private async fetchFirst() {
@@ -303,6 +382,7 @@ export class TrackPage {
       this.error = message(e);
     } finally {
       this.loading = false;
+      library.trim();
     }
   }
 
@@ -311,10 +391,15 @@ export class TrackPage {
     const before = this.tracks.length;
     this.tracks = this.tracks.filter((t) => !match(t));
     const removed = before - this.tracks.length;
-    if (!removed) return;
+    if (this.offset) {
+      // A match from disk search can be beyond the loaded prefix.
+      this.removals.push(match);
+    } else if (!removed) return;
     this.edits++;
+    this.snapshot = null;
     if (this.count !== undefined) this.count = Math.max(0, this.count - removed);
-    this.save();
+    if (this.offset) void this.all();
+    else this.save();
   }
 
   /** Move a row into the gap before row `gap` straight away (after dragging it there). */
@@ -323,21 +408,30 @@ export class TrackPage {
     const [row] = next.splice(from, 1);
     if (!row) return;
     next.splice(gap > from ? gap - 1 : gap, 0, row);
+    this.snapshot = null;
     this.tracks = next;
     this.edits++;
-    this.save();
+    if (this.offset) void this.all();
+    else this.save();
   }
 
   /** Show new details straight away (after editing the playlist). */
   patch(info: Partial<TrackListPage>) {
     if (this.info) this.info = { ...this.info, ...info };
     if (info.title) titles[this.browseId] = info.title;
-    this.save();
+    this.snapshot = null;
+    if (this.offset) void this.all();
+    else this.save();
   }
 
   /** Every row (for filtering the whole list). */
   async all() {
     if (this.sync) await this.sync;
+    while (this.offset) {
+      const before = this.offset;
+      await this.readMore();
+      if (before === this.offset) break;
+    }
     while (this.continuation && !this.error) {
       const before = this.continuation;
       await this.more();
@@ -345,9 +439,41 @@ export class TrackPage {
     }
   }
 
+  private readMore() {
+    return (this.reading ??= this.appendPage(this.offset).finally(() => {
+      this.reading = null;
+      library.trim();
+    }));
+  }
+
+  private async appendPage(start: number) {
+    try {
+      const saved = await this.read(start);
+      if (start !== this.offset) return;
+      if (!saved?.tracks.length || (this.snapshot && saved.revision !== this.snapshot.revision)) {
+        throw new Error("Saved playlist changed. Refresh to load more.");
+      }
+      const rows = this.removals.length
+        ? saved.tracks.filter((row) => !this.removals.some((match) => match(row)))
+        : saved.tracks;
+      if (this.count !== undefined) this.count = Math.max(0, this.count - (saved.tracks.length - rows.length));
+      this.tracks = this.tracks.concat(rows);
+      likes.note(rows, this.isLiked);
+      this.offset = start + saved.tracks.length;
+      if (this.offset >= saved.total) {
+        this.offset = 0;
+        this.removals = [];
+        if (!this.snapshot) this.save();
+      }
+    } catch (e) {
+      this.error = message(e);
+    }
+  }
+
   /** Fetch the next batch (called when scrolling near the end). A saved list being
    *  downloaded is already fetching every batch. */
   async more() {
+    if (this.offset) return this.readMore();
     if (this.loading || this.sync || !this.continuation) return;
     this.loading = true;
     try {
@@ -461,39 +587,44 @@ class Library {
   playlists = new Collection<Card>(BROWSE.playlists, parseLibraryPlaylists, parseLibraryPlaylistsContinuation);
   albums = new Collection<Card>(BROWSE.albums, parseLibraryAlbums, parseLibraryAlbumsContinuation);
   artists = new Collection<LibraryArtist>(BROWSE.artists, parseLibraryArtists, parseLibraryArtistsContinuation);
-  private pages = new Map<string, TrackPage>();
-  private artistPages = new Map<string, ArtistPageStore>();
-  private shelfPages = new Map<string, ShelfPageStore>();
+  private pages = new Recent<TrackPage>(3, (page, id) => untrack(() => {
+    const route = nav.route;
+    return page.busy || (route.kind === "list" && route.browseId === id);
+  }));
+  private artistPages = new Recent<ArtistPageStore>(4);
+  private shelfPages = new Recent<ShelfPageStore>(5, (_, key) =>
+    key === SHELF_PAGES.home || key === SHELF_PAGES.explore);
+
+  trim() {
+    this.pages.trim();
+  }
+
   /** The mood chip picked on Home ("Energize", "Relax"…), as its params. Kept for the session. */
   homeChip = $state<string | undefined>(undefined);
 
   shelfPage(link: BrowseLink): ShelfPageStore {
     const key = shelfKey(link);
-    let p = this.shelfPages.get(key);
-    if (!p) this.shelfPages.set(key, (p = new ShelfPageStore(link)));
-    return p;
+    return this.shelfPages.use(key, () => new ShelfPageStore(link));
   }
 
   artist(browseId: string): ArtistPageStore {
-    let p = this.artistPages.get(browseId);
-    if (!p) this.artistPages.set(browseId, (p = new ArtistPageStore(browseId)));
-    return p;
+    return this.artistPages.use(browseId, () => new ArtistPageStore(browseId));
   }
 
   page(browseId: string): TrackPage {
-    let p = this.pages.get(browseId);
-    if (!p) this.pages.set(browseId, (p = new TrackPage(browseId)));
-    return p;
+    return this.pages.use(browseId, () => new TrackPage(browseId));
   }
 
   /** A page only if it has been opened (so changes don't fetch pages nobody looks at). */
   openedPage(browseId: string): TrackPage | undefined {
-    return this.pages.get(browseId);
+    return this.pages.peek(browseId);
   }
 
   /** Drop a page that no longer exists (a deleted playlist). */
-  forget(browseId: string) {
+  async forget(browseId: string) {
+    const page = this.pages.peek(browseId);
     this.pages.delete(browseId);
+    await page?.discard();
     invoke("index_forget", { browseId }).catch(() => {});
   }
 }

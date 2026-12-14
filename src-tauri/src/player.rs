@@ -81,8 +81,18 @@ pub fn webview_data_dir(app: &AppHandle) -> tauri::Result<std::path::PathBuf> {
 /// Tauri's defaults (the msWebOOUI… features) must be repeated when overriding.
 /// HardwareMediaKeyHandling off: the page must not register its own media keys and
 /// Windows media session; the app's own controls (media.rs) do that.
-pub const BROWSER_ARGS: &str = "--autoplay-policy=no-user-gesture-required \
+const BROWSER_ARGS: &str = "--autoplay-policy=no-user-gesture-required \
      --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,HardwareMediaKeyHandling";
+
+// Both windows share a browser process, so they need identical startup flags.
+// Software rendering costs CPU but can substantially reduce GPU process memory.
+fn browser_args(app: &AppHandle) -> String {
+    if crate::settings::get(app).hardware_acceleration {
+        BROWSER_ARGS.to_owned()
+    } else {
+        format!("{BROWSER_ARGS} --disable-gpu")
+    }
+}
 
 /// Our UI. Declared in tauri.conf.json (with `create: false`) and built here so it
 /// can share the player's WebView2 browser.
@@ -97,7 +107,7 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .clone();
     WebviewWindowBuilder::from_config(app, &config)?
         .data_directory(webview_data_dir(app)?)
-        .additional_browser_args(BROWSER_ARGS)
+        .additional_browser_args(&browser_args(app))
         .build()
 }
 
@@ -111,7 +121,7 @@ pub fn create_player_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     .inner_size(1000.0, 760.0)
     .visible(false)
     .data_directory(webview_data_dir(app)?)
-    .additional_browser_args(BROWSER_ARGS)
+    .additional_browser_args(&browser_args(app))
     // A hidden window must never be throttled, or audio would stutter.
     .background_throttling(BackgroundThrottlingPolicy::Disabled)
     .initialization_script(BRIDGE_JS)
@@ -349,5 +359,5 @@ pub fn send_command(app: &AppHandle, cmd: Value) -> Result<(), String> {
 pub fn set_player_shown(w: &WebviewWindow, shown: bool) {
     let _ = if shown { w.show() } else { w.hide() };
     #[cfg(target_os = "windows")]
-    crate::webview::set_low_memory(w, !shown);
+    crate::webview::set_hidden(w, !shown);
 }

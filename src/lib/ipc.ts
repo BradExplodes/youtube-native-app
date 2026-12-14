@@ -79,6 +79,7 @@ export function logWarn(message: string) {
 export interface AppSettings {
   discordPresence: boolean;
   audioOnly: boolean;
+  hardwareAcceleration: boolean;
   verboseLogs: boolean;
   checkForUpdates: boolean;
   phoneRemote: boolean;
