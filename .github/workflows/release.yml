@@ -46,6 +46,22 @@ jobs:
             exit 1
           fi
 
+      - name: Read the release message
+        id: notes
+        shell: bash
+        run: |
+          file="release-notes/$GITHUB_REF_NAME.md"
+          if ! grep -q '[^[:space:]]' "$file"; then
+            echo "::error::Write the release message in $file before tagging"
+            exit 1
+          fi
+          {
+            echo "body<<END_OF_RELEASE_NOTES"
+            cat "$file"
+            echo
+            echo "END_OF_RELEASE_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
       - run: pnpm test
 
       - uses: tauri-apps/tauri-action@v0
@@ -56,7 +72,7 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "YouTube Music Native ${{ github.ref_name }}"
-          releaseBody: "See the commits since the last release for what's changed."
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

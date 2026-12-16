@@ -74,14 +74,14 @@ Real API responses captured from your own account during development go in `src/
 
 ## Releasing
 
-Releases are built by GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) whenever a version tag is pushed:
+Releases are built by GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) whenever a version tag is pushed. First write the release message, a bulleted list of what's changed, in `release-notes/v<version>.md` and commit it. Then:
 
 ```powershell
 npm version 0.2.0 -m "Release %s"    # bumps package.json, commits and tags v0.2.0
 git push --follow-tags
 ```
 
-`package.json` holds the app's only version number, and `tauri.conf.json` reads it from there. The workflow checks the tag matches it, runs the tests, builds and signs the installer, and publishes a GitHub Release with the installer, its signature and `latest.json`. Installed copies of the app read `latest.json` from the latest release to find updates.
+`package.json` holds the app's only version number, and `tauri.conf.json` reads it from there. The workflow checks the tag matches it and that there's a release message, runs the tests, builds and signs the installer, and publishes a GitHub Release with the message, the installer, its signature and `latest.json`. Installed copies of the app read `latest.json` from the latest release to find updates.
 
 Signing needs the updater's private key, kept outside the repo, in two repository secrets: `TAURI_SIGNING_PRIVATE_KEY` (the key file's contents) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. If that key is lost, installed copies can't update any more and have to be reinstalled by hand, so keep a backup.
 
