@@ -206,9 +206,8 @@
     let at = out.findIndex((e) => e.plays && e.marked);
     if (at < 0) at = out.findIndex((e) => e.plays);
     if (at < 0) at = out.findIndex((e) => e.marked);
-    return out.map((e, i) => ({ el: e.el, current: i === at, autoplay: e.autoplay }));
+    return out.map((e, i) => ({ el: e.el, index: i, current: i === at, autoplay: e.autoplay }));
   }
-  const queueElements = () => queueEntries().map((e) => e.el);
 
   // Only the current song needs the site's rich queue metadata. For paired
   // video/song rows prefer the primary song even while the video is playing.
@@ -231,13 +230,50 @@
     return true;
   }
 
+  // Play a song that's in the queue by moving the queue's selected position, which is
+  // all YouTube Music's own next / previous buttons do. Opening the song's link instead
+  // (navigateTo) is only safe if YouTube Music recognises it as a song in the queue. It
+  // goes by playlist position and song/video version, which often don't match once
+  // shuffled, and then it empties the queue and turns shuffle off.
+  function playEntry(entry) {
+    if (!entry) return false;
+    const q = queueEl();
+    let state = q?.getState?.()?.queue;
+    const videoId = entry.el.data?.videoId;
+    if (!q?.dispatch || !state?.items) return navigateTo(entry.el);
+    let index;
+    if (entry.autoplay) {
+      // YouTube Music's own suggestions join the queue proper when they're played.
+      const item = (state.automixItems || []).find((i) => storeItemIds(i).includes(videoId));
+      if (!item) return navigateTo(entry.el);
+      q.dispatch({ type: "SHIFT_AUTOPLAY_ITEMS", payload: [item] });
+      state = q.getState().queue;
+      index = state.items.length - 1;
+    } else {
+      index = storeIndexOf(state.items, videoId, entry.index);
+    }
+    // Already selected but not what's playing: selecting it again would do nothing.
+    if (index < 0 || index === selectedIndex(state.items)) return navigateTo(entry.el);
+    playWhenChanged();
+    q.dispatch({ type: "SET_INDEX", payload: index });
+    return true;
+  }
+
   // Next / previous step through YouTube Music's own queue (the player's
   // nextVideo() doesn't know about it).
   function step(delta) {
     const entries = queueEntries();
     const at = entries.findIndex((e) => e.current);
     const target = at >= 0 ? entries[at + delta] : null;
-    return !!target && navigateTo(target.el);
+    if (target && !target.autoplay) return playEntry(target);
+    if (delta < 0 || !entries.length) return false;
+    // Past the end of the queue: YouTube Music's own button knows whether to go back to
+    // the top (repeat) or carry on with its suggestions.
+    const button = playerBar()?.querySelector(".next-button");
+    if (!button) return playEntry(target);
+    playWhenChanged();
+    button.click();
+    return true;
   }
 
   function readQueue() {
@@ -308,6 +344,14 @@
     });
     return best;
   }
+  // Where the current song is in the store (-1: nowhere). By the mark on the song, as
+  // YouTube Music itself does: the store's `selectedItemIndex` isn't updated when
+  // something new is loaded, so it can still point at a row of the previous queue.
+  const selectedIndex = (items) =>
+    items.findIndex((item) => {
+      const wrapped = item.playlistPanelVideoWrapperRenderer?.primaryRenderer;
+      return !!(wrapped || item).playlistPanelVideoRenderer?.selected;
+    });
   // Move the track at `from` (our queue's numbering) to where `to` is now. Only
   // within what's still to come: the current track and autoplay stay put.
   function queueMove({ from, to, videoId }) {
@@ -321,7 +365,7 @@
     const toId = b.el.data?.videoId;
     const fromIndex = storeIndexOf(state.items, videoId, from);
     const toIndex = toId ? storeIndexOf(state.items, toId, to) : -1;
-    const selected = state.selectedItemIndex ?? -1;
+    const selected = selectedIndex(state.items);
     if (fromIndex < 0 || toIndex < 0 || fromIndex <= selected || toIndex <= selected) {
       return send("log", `queueMove: ${videoId} ${from}->${to} not movable (${fromIndex}->${toIndex}, current ${selected})`);
     }
@@ -345,7 +389,7 @@
     const own = new Set(ownList);
     // The songs after the current one that came from the list (YouTube Music's own
     // additions after them stay where they are).
-    const base = (state.selectedItemIndex ?? -1) + 1;
+    const base = selectedIndex(state.items) + 1;
     const block = [];
     for (let i = base; i < state.items.length; i++) {
       const id = storeItemIds(state.items[i]).find((v) => own.has(v));
@@ -394,7 +438,7 @@
       let state = null;
       for (let tries = 0; tries < 40; tries++) {
         state = queueEl()?.getState?.()?.queue;
-        if (state?.items?.length && (state.selectedItemIndex ?? -1) >= 0) break;
+        if (state?.items?.length && selectedIndex(state.items) >= 0) break;
         await new Promise((r) => setTimeout(r, 125));
       }
       const q = queueEl();
@@ -403,7 +447,7 @@
         type: "ADD_ITEMS",
         payload: {
           nextQueueItemId: state.nextQueueItemId,
-          index: Math.max(0, state.selectedItemIndex ?? 0) + 1,
+          index: Math.max(0, selectedIndex(state.items)) + 1,
           items,
           shuffleEnabled: false,
           shouldAssignIds: true,
@@ -418,11 +462,13 @@
   }
 
   function queueJump({ index, videoId }) {
-    const els = queueElements();
-    let el = els[index];
+    const entries = queueEntries();
+    let entry = entries[index];
     // The queue may have changed since our UI saw it: fall back to finding the track.
-    if (!el || (videoId && el.data?.videoId !== videoId)) el = els.find((e) => e.data?.videoId === videoId);
-    if (!navigateTo(el)) send("log", `queueJump: ${videoId} not in the queue`);
+    const is = (e) => e?.el.data?.videoId === videoId;
+    if (!entry || (videoId && !is(entry))) entry = entries.find(is);
+    if (entry?.current) return player()?.playVideo?.();
+    if (!playEntry(entry)) send("log", `queueJump: ${videoId} not in the queue`);
   }
 
   // Media events don't bubble, but they can be caught at the document while capturing,
@@ -561,6 +607,8 @@
   // At startup, once YouTube Music is ready: our volume, and the last song, paused
   // where it was.
   let restoreTries = 0;
+  let readyTries = 0;
+  let queueBackTries = 0;
   let restoreSettled = false;
   const restoreTimer = setInterval(() => {
     if (++restoreTries > 240) {
@@ -570,6 +618,20 @@
     if (!savedLoaded) return;
     const p = player();
     if (!p?.getVideoData || !document.querySelector("ytmusic-app") || !window.ytcfg?.get?.("LOGGED_IN")) return;
+    // You've already picked something: nothing to restore.
+    if (lastLoad.at) {
+      restoreSettled = true;
+      return clearInterval(restoreTimer);
+    }
+    // YouTube Music brings its own last queue back at startup. Loading our song before
+    // that has landed mixes the two: the wrong song selected, and shuffle marked as on
+    // over a queue that isn't shuffled. An account with no queue never gets any songs,
+    // so don't wait for them for long.
+    readyTries++;
+    const queue = queueEl()?.getState?.()?.queue;
+    const queueBack = !!queue?.items?.length && queue.watchNextType !== "WATCH_NEXT_TYPE_GET_QUEUE";
+    if (queueBack) queueBackTries++;
+    if (queueBackTries < 2 && readyTries < (queue?.watchNextType ? 16 : 8)) return;
     clearInterval(restoreTimer);
     restoreSettled = true;
     applySettings();
@@ -586,7 +648,7 @@
     }
     contextPlaylist = last.playlistId || null;
     startPaused();
-    load({ videoId: last.videoId, playlistId: last.playlistId, startTimeSeconds: last.position || 0 });
+    load({ videoId: last.videoId, playlistId: last.playlistId, startTimeSeconds: last.position || 0 }, adoptShuffle);
   }, 500);
 
   // ---------------------------------------------------------------- controls
@@ -615,6 +677,20 @@
       send("log", `load: left in state ${state}, starting it`);
       p.playVideo?.();
     }, 250);
+  }
+
+  // The same for a song reached by skipping: wait for the player to switch to it first.
+  // (The first skip after startup would otherwise sit there unstarted as well.)
+  function playWhenChanged() {
+    const asked = commandCount;
+    const from = player()?.getVideoData?.().video_id;
+    let tries = 0;
+    const check = setInterval(() => {
+      if (commandCount !== asked || ++tries > 60) return clearInterval(check);
+      if (player()?.getVideoData?.().video_id === from) return;
+      clearInterval(check);
+      playWhenLoaded();
+    }, 100);
   }
 
   let lastLoad = { key: "", at: 0 };
@@ -688,6 +764,15 @@
     }, 125);
   }
 
+  // After the startup restore, YouTube Music's queue can still be shuffled from last
+  // time. Show that as it is, unless you've already chosen.
+  let shuffleChosen = false;
+  function adoptShuffle() {
+    if (shuffleChosen) return syncShuffle();
+    shuffleOn = youtubeShuffled();
+    report(true);
+  }
+
   const commands = {
     play: () => player()?.playVideo?.(),
     pause: () => player()?.pauseVideo?.(),
@@ -697,11 +782,7 @@
       else player()?.pauseVideo?.();
     },
     next: () => {
-      if (step(1)) return;
-      // At the end of the queue with "repeat all": back to the top.
-      const first = repeatMode() === "ALL" && queueEntries()[0];
-      if (first && navigateTo(first.el)) return;
-      player()?.nextVideo?.();
+      if (!step(1)) player()?.nextVideo?.();
     },
     previous: () => {
       // Like most players: past the first 3 s, "previous" restarts the track.
@@ -735,6 +816,7 @@
     },
     shuffle: ({ on }) => {
       shuffleOn = !!on;
+      shuffleChosen = true;
       if (ownList) shuffleOwn(shuffleOn);
       else syncShuffle();
       report(true);
