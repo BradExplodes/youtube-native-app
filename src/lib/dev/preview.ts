@@ -194,7 +194,8 @@ export function install() {
       const a = (args ?? {}) as Record<string, any>;
       switch (cmd) {
         case "player_status":
-          return { loggedIn: true, playback: playback(), queue: queue() };
+          // Add ?signedout to the address to see the sign-in screen.
+          return { loggedIn: !new URLSearchParams(location.search).has("signedout"), playback: playback(), queue: queue() };
         case "browse": {
           const req = a.request ?? {};
           const songs = fixture("search_songs") as { first?: unknown; next?: unknown } | undefined;

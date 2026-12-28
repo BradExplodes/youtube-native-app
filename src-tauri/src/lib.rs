@@ -134,6 +134,7 @@ pub fn run() {
                 api.prevent_close();
                 if let Some(w) = window.app_handle().get_webview_window(player::PLAYER_LABEL) {
                     player::set_player_shown(&w, false);
+                    player::login_closed(window.app_handle());
                 }
             }
             _ => {}

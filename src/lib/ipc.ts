@@ -110,6 +110,9 @@ export const playerCmd = (cmd: PlayerCommand) =>
 export const onAuth = (fn: (loggedIn: boolean) => void): Promise<UnlistenFn> =>
   listen<boolean>("player://auth", (e) => fn(e.payload));
 
+/** The sign-in window was closed by hand, before signing in finished. */
+export const onLoginClosed = (fn: () => void): Promise<UnlistenFn> => listen("player://login-closed", () => fn());
+
 export const onPlayback = (fn: (p: Playback) => void): Promise<UnlistenFn> =>
   listen<Playback>("player://playback", (e) => fn(e.payload));
 

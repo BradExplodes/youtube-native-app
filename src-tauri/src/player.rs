@@ -126,6 +126,10 @@ pub fn create_player_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     .background_throttling(BackgroundThrottlingPolicy::Disabled)
     .initialization_script(BRIDGE_JS)
     .on_page_load(|w, payload| {
+        // The sign-in window has no address bar, so its title says which site it's on.
+        if w.is_visible().unwrap_or(false) {
+            let _ = w.set_title(&sign_in_title(payload.url()));
+        }
         // Anything other than YouTube Music itself (the cookie-consent page shown in
         // the UK/EU, or Google sign-in) needs the user, so treat it as "not signed in".
         // The bridge script only runs on music.youtube.com and can't report it.
@@ -297,6 +301,17 @@ pub fn snapshot(app: &AppHandle) -> Snapshot {
     app.state::<PlayerState>().0.lock().unwrap().clone()
 }
 
+/// The sign-in window's title: the real address of the page it's showing, so people can
+/// check they're typing their password into Google.
+fn sign_in_title(url: &tauri::Url) -> String {
+    format!("{} - Sign in to YouTube Music", url.origin().ascii_serialization())
+}
+
+/// The sign-in window was closed by hand: our sign-in screen stops waiting for it.
+pub fn login_closed(app: &AppHandle) {
+    let _ = app.emit_to(MAIN_LABEL, "player://login-closed", ());
+}
+
 /// Show the player window so the user can sign in. If it's parked on another page
 /// (cookie consent, a half-finished sign-in) show that as it is; otherwise go to sign-in.
 #[tauri::command]
@@ -308,8 +323,12 @@ pub fn player_show_login(app: AppHandle) -> Result<(), String> {
         w.navigate(SIGN_IN_URL.parse().unwrap())
             .map_err(|e| e.to_string())?;
     }
-    w.set_title("Sign in to YouTube Music")
-        .map_err(|e| e.to_string())?;
+    let title = if on_ytm {
+        sign_in_title(&SIGN_IN_URL.parse().unwrap())
+    } else {
+        w.url().map(|u| sign_in_title(&u)).unwrap_or_else(|_| "Sign in".into())
+    };
+    w.set_title(&title).map_err(|e| e.to_string())?;
     set_player_shown(&w, true);
     w.set_focus().map_err(|e| e.to_string())
 }
