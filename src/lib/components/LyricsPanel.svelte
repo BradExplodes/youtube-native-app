@@ -208,7 +208,7 @@
     background: rgb(255 255 255 / 0.04);
   }
   .synced .line.past {
-    color: color-mix(in srgb, var(--muted) 70%, transparent);
+    color: var(--accent);
   }
   .synced .line.active {
     color: var(--text);
